@@ -1,21 +1,26 @@
 """
-Ineichen 晴空模型反推熱圖（GHI 版；pvlib 0.16.1 的公式）
-
-    GHI / I0 = cg1 * cos(θz) * exp[-cg2 * m * (fh1 + fh2 * (TL - 1))]
+Ineichen-Perez 晴空模型反算熱圖：DNI 與 GHI 各兩張（pvlib 0.16.1 的公式）
 
     fh1 = exp(-h/8000), fh2 = exp(-h/1250)
     cg1 = 5.09e-5*h + 0.868, cg2 = 3.92e-5*h + 0.0387
-    m   = airmass_absolute = airmass_relative(θz, Kasten-Young 1989) * p(h)/101325
-    p(h) = pvlib.atmosphere.alt2pres(h)
-    perez_enhancement = False（pvlib 預設）
+    b   = 0.664 + 0.163/fh1
 
-圖 1：m = 3 固定，x = 海拔 h，y = GHI/I0，顏色 = 反算的 TL，等高線 TL = 2,3,4,5,6
-圖 2：TL = 3 固定，x = 海拔 h，y = GHI/I0，顏色 = 反算的 m
+    DNI / I0 = b * exp[-0.09 * m * (TL - 1)]                              (Eq. 8)
+    GHI / I0 = cg1 * cos(θz) * exp[-cg2 * m * (fh1 + fh2 * (TL - 1))]     (Eq. 11)
 
-給定 m 與 h 時，cos(θz) 不是自由變數：它就是讓 Kasten-Young 氣團量
-乘上 p(h)/p0 等於 m 的那個視天頂角（與 pvlib get_clearsky 的計算鏈一致）。
-版式比照 DNI 版的兩張圖（標題、軸名、色條名稱與範圍、上限虛線）。
+    m = airmass_absolute = airmass_relative(θz, Kasten-Young 1989) * p(h)/101325
+    p(h) = pvlib.atmosphere.alt2pres(h)；perez_enhancement = False（pvlib 預設）
+
+每種輻照各兩張：
+    m = 3 固定 → 顏色 = 反算的 TL，等高線 TL = 2,3,4,5,6
+    TL = 3 固定 → 顏色 = 反算的 m
+
+GHI 式中有 cos(θz)：給定 m 與 h 時，θz 就是讓 Kasten-Young 氣團量乘上
+p(h)/p0 等於 m 的那個視天頂角（與 pvlib get_clearsky 的計算鏈一致）。
+DNI 式中沒有 cos(θz)，m 可以直接反算。
 """
+import os
+
 import numpy as np
 import matplotlib
 
@@ -25,7 +30,7 @@ from scipy.optimize import brentq
 from matplotlib import font_manager
 from pvlib import atmosphere, clearsky
 
-# 中文字型：Windows 用微軟正黑體（與 DNI 版相同），其他系統依序找替代字型
+# 中文字型：Windows 用微軟正黑體，其他系統依序找替代字型
 _fonts = {f.name for f in font_manager.fontManager.ttflist}
 for _name in ["Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC",
               "WenQuanYi Zen Hei"]:
@@ -37,20 +42,20 @@ plt.rcParams["axes.unicode_minus"] = False
 P0 = 101325.0
 H = np.linspace(0, 4000, 401)            # 海拔 (m)
 
-M_FIXED = 3.0                             # 圖 1 的 airmass_absolute
-TL_FIXED = 3.0                            # 圖 2 的 Linke turbidity
+M_FIXED = 3.0                             # 反算 TL 時固定的 airmass_absolute
+TL_FIXED = 3.0                            # 反算 m 時固定的 Linke turbidity
 
 TL_LEVELS = [2, 3, 4, 5, 6]
-TL_RANGE = (1.0, 10.0)                    # 與 DNI 版色條相同
-TL_YLIM = (0.0, 0.3)                      # m=3 時 GHI/I0 只在 0.09~0.26；用 0~1 會擠成一條
+TL_RANGE = (1.0, 10.0)
+M_RANGE = (0.0, 12.0)
 
+DNI_M_LEVELS = [1, 2, 3, 4, 5, 6, 8, 10]
 # GHI/I0 約與 cosθz ≈ 1/m 成正比 → m 取 1/m 約等間隔的值，等高線在圖上才會平均分布
-M_LEVELS = [0.7, 0.8, 1, 1.2, 1.5, 2, 3, 5]
-M_RANGE = (0.0, 12.0)                     # 與 DNI 版色條相同
-M_YLIM = (0.0, 1.0)
+GHI_M_LEVELS = [0.7, 0.8, 1, 1.2, 1.5, 2, 3, 5]
+GHI_TL_YLIM = (0.0, 0.3)                  # m=3 時 GHI/I0 只在 0.08~0.26；用 0~1 會擠成一條
 
-FIGSIZE, DPI = (9, 6.4), 150              # 1350 x 960 px，與 DNI 版相同
-YLABEL = "GHI / I$_0$"
+FIGSIZE, DPI = (9, 6.4), 150              # 1350 x 960 px
+OUT = "figures"
 
 
 def coeffs(h):
@@ -61,12 +66,12 @@ def coeffs(h):
     return cg1, cg2, fh1, fh2
 
 
+def b_of_h(h):
+    return 0.664 + 0.163 / np.exp(-h / 8000.0)
+
+
 def am_rel(z):
     return atmosphere.get_relative_airmass(z, model="kastenyoung1989")
-
-
-def am_abs(z, h):
-    return am_rel(z) * atmosphere.alt2pres(h) / P0
 
 
 def zenith_for_am_abs(m_abs, h):
@@ -89,21 +94,58 @@ def _label_positions(levels, val, y, xs):
     return pos
 
 
-def _style(ax, fig, pc, cs, title, cbar_label, ylim, label_pos):
-    ax.clabel(cs, fmt="%g", fontsize=10, inline_spacing=5, manual=label_pos)
+def heatmap(fname, y, val, vrange, levels, var, cbar_label, title, ylabel,
+            y_top, top_label, ylim, label_xs):
+    """共用版式：jet 熱圖 + 黑色等高線（標籤「TL = 2」「m = 1」）+ 上限虛線。"""
+    hh, yy = np.meshgrid(H, y)
+    fig, ax = plt.subplots(figsize=FIGSIZE, dpi=DPI)
+    pc = ax.pcolormesh(hh, yy, np.ma.masked_outside(np.ma.masked_invalid(val), *vrange),
+                       cmap="jet", vmin=vrange[0], vmax=vrange[1], shading="auto",
+                       rasterized=True)
+    cs = ax.contour(hh, yy, val, levels=levels, colors="k", linewidths=1)
+    ax.clabel(cs, fmt=lambda v: f"{var} = {v:g}", fontsize=10, inline_spacing=5,
+              manual=_label_positions(levels, val, y, label_xs))
+    ax.plot(H, y_top, "k--", lw=1, label=top_label)
     fig.colorbar(pc, ax=ax, label=cbar_label)
     ax.set_xlim(H[0], H[-1])
     ax.set_ylim(*ylim)
     ax.set_xlabel("海拔 h (m)")
-    ax.set_ylabel(YLABEL)
+    ax.set_ylabel(ylabel)
     ax.set_title(title)
     ax.legend(loc="upper left")
     fig.tight_layout()
+    fig.savefig(os.path.join(OUT, fname))
+    plt.close(fig)
 
 
-def fig_tl_at_fixed_m():
-    """圖 1：m 固定，反算 TL(h, GHI/I0)。"""
-    y = np.linspace(TL_YLIM[0], TL_YLIM[1], 601)
+# ---------------------------------------------------------------- DNI
+def dni_tl_at_fixed_m():
+    y = np.linspace(0.0, 1.0, 1001)
+    b = b_of_h(H)[None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tl = 1.0 - np.log(y[:, None] / b) / (0.09 * M_FIXED)
+    tl = np.where(np.isfinite(tl), tl, np.nan)
+    heatmap("dni_TL_at_m3.png", y, tl, TL_RANGE, TL_LEVELS, "TL", "Linke 濁度 TL",
+            f"m = {M_FIXED:g} 時反算 TL（Ineichen-Perez）", "DNI / I$_0$",
+            b_of_h(H), "上限 b(h)（無衰減）", (0.0, 1.0), [1500])
+    return y, tl
+
+
+def dni_m_at_fixed_tl():
+    y = np.linspace(0.0, 1.0, 1001)
+    b = b_of_h(H)[None, :]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        m = -np.log(y[:, None] / b) / (0.09 * (TL_FIXED - 1))
+    m = np.where(np.isfinite(m), m, np.nan)
+    heatmap("dni_m_at_TL3.png", y, m, M_RANGE, DNI_M_LEVELS, "m", "大氣質量 m",
+            f"TL = {TL_FIXED:g} 時反算 m（Ineichen-Perez）", "DNI / I$_0$",
+            b_of_h(H), "上限 b(h)（無衰減）", (0.0, 1.0), [1500])
+    return y, m
+
+
+# ---------------------------------------------------------------- GHI
+def ghi_tl_at_fixed_m():
+    y = np.linspace(GHI_TL_YLIM[0], GHI_TL_YLIM[1], 601)
     hh, yy = np.meshgrid(H, y)
     cg1, cg2, fh1, fh2 = coeffs(hh)
     z = np.array([zenith_for_am_abs(M_FIXED, h) for h in H])
@@ -115,24 +157,14 @@ def fig_tl_at_fixed_m():
     # 上限：TL = 1（乾淨乾燥大氣，只剩 Rayleigh 散射）
     c1, c2, f1, _ = coeffs(H)
     y_top = c1 * np.cos(np.radians(z)) * np.exp(-c2 * M_FIXED * f1)
-
-    fig, ax = plt.subplots(figsize=FIGSIZE, dpi=DPI)
-    pc = ax.pcolormesh(hh, yy, np.ma.masked_outside(tl, *TL_RANGE), cmap="jet",
-                       vmin=TL_RANGE[0], vmax=TL_RANGE[1], shading="auto",
-                       rasterized=True)
-    cs = ax.contour(hh, yy, tl, levels=TL_LEVELS, colors="k", linewidths=1)
-    ax.plot(H, y_top, "k--", lw=1, label="上限 TL = 1（乾淨乾燥大氣）")
-    _style(ax, fig, pc, cs, f"m = {M_FIXED:g} 時反算 TL（Ineichen-Perez）",
-           "Linke 濁度 TL", TL_YLIM,
-           _label_positions(TL_LEVELS, tl, y, [1500]))
-    fig.savefig("figures/heatmap_TL_m3.png")
-    plt.close(fig)
+    heatmap("ghi_TL_at_m3.png", y, tl, TL_RANGE, TL_LEVELS, "TL", "Linke 濁度 TL",
+            f"m = {M_FIXED:g} 時反算 TL（Ineichen-Perez）", "GHI / I$_0$",
+            y_top, "上限 TL = 1（乾淨乾燥大氣）", GHI_TL_YLIM, [1500])
     return y, tl, z
 
 
-def fig_m_at_fixed_tl():
-    """圖 2：TL 固定，反算 m(h, GHI/I0)。"""
-    y = np.linspace(M_YLIM[0], M_YLIM[1], 1001)
+def ghi_m_at_fixed_tl():
+    y = np.linspace(0.0, 1.0, 1001)
     z_grid = np.linspace(0.0, 89.99, 400001)
     amr = am_rel(z_grid)
     mu = np.cos(np.radians(z_grid))
@@ -146,61 +178,64 @@ def fig_m_at_fixed_tl():
         # y_of_z 隨 θz 單調遞減 → 反轉後內插；超過天頂的 y 無解 → NaN
         m_map[:, j] = np.interp(y, y_of_z[::-1], m_abs[::-1],
                                 left=np.nan, right=np.nan)
-    hh, yy = np.meshgrid(H, y)
-
-    fig, ax = plt.subplots(figsize=FIGSIZE, dpi=DPI)
-    pc = ax.pcolormesh(hh, yy, np.ma.masked_outside(np.ma.masked_invalid(m_map),
-                                                    *M_RANGE),
-                       cmap="jet", vmin=M_RANGE[0], vmax=M_RANGE[1],
-                       shading="auto", rasterized=True)
-    cs = ax.contour(hh, yy, m_map, levels=M_LEVELS, colors="k", linewidths=1)
-    ax.plot(H, y_top, "k--", lw=1, label="上限：太陽在天頂（θz = 0°）")
-    _style(ax, fig, pc, cs, f"TL = {TL_FIXED:g} 時反算 m（Ineichen-Perez）",
-           "大氣質量 m", M_YLIM,
-           _label_positions(M_LEVELS, m_map, y, [2000, 3000, 3700]))
-    fig.savefig("figures/heatmap_m_TL3.png")
-    plt.close(fig)
+    heatmap("ghi_m_at_TL3.png", y, m_map, M_RANGE, GHI_M_LEVELS, "m", "大氣質量 m",
+            f"TL = {TL_FIXED:g} 時反算 m（Ineichen-Perez）", "GHI / I$_0$",
+            y_top, "上限：太陽在天頂（θz = 0°）", (0.0, 1.0), [2000, 3000, 3700])
     return y, m_map
 
 
-def check(y1, tl, z1, y2, m_map):
-    """用 pvlib.clearsky.ineichen 正向代回，確認反算正確。"""
+# ---------------------------------------------------------------- 驗算
+def _line_y(val, y, j, level):
+    ok = np.isfinite(val[:, j])
+    return np.interp(level, val[ok, j][::-1], y[ok][::-1])
+
+
+def check(dni_tl, dni_m, ghi_tl, ghi_m):
     rng = np.random.default_rng(0)
+
+    # GHI：隨機格點代回 pvlib.clearsky.ineichen
+    y1, tl, z1 = ghi_tl
     err = []
     for _ in range(400):
         j, i = rng.integers(H.size), rng.integers(y1.size)
-        if not (TL_RANGE[0] <= tl[i, j] <= TL_RANGE[1]):
-            continue
-        out = clearsky.ineichen(z1[j], M_FIXED, tl[i, j], altitude=H[j],
-                                dni_extra=1.0)
-        err.append(abs(out["ghi"] - y1[i]))
-    print(f"圖1 代回 pvlib：{len(err)} 點，最大誤差 {max(err):.2e}")
-
+        if TL_RANGE[0] <= tl[i, j] <= TL_RANGE[1]:
+            out = clearsky.ineichen(z1[j], M_FIXED, tl[i, j], altitude=H[j], dni_extra=1.0)
+            err.append(abs(out["ghi"] - y1[i]))
+    print(f"GHI TL 圖代回 pvlib：{len(err)} 點，最大誤差 {max(err):.2e}")
+    y2, m_map = ghi_m
     err = []
     for _ in range(400):
         j, i = rng.integers(H.size), rng.integers(y2.size)
         m = m_map[i, j]
-        if np.isnan(m) or not (M_RANGE[0] <= m <= M_RANGE[1]):
-            continue
-        z = zenith_for_am_abs(m, H[j])
-        out = clearsky.ineichen(z, m, TL_FIXED, altitude=H[j], dni_extra=1.0)
-        err.append(abs(out["ghi"] - y2[i]))
-    print(f"圖2 代回 pvlib：{len(err)} 點，最大誤差 {max(err):.2e}")
+        if np.isfinite(m) and M_RANGE[0] <= m <= M_RANGE[1]:
+            z = zenith_for_am_abs(m, H[j])
+            out = clearsky.ineichen(z, m, TL_FIXED, altitude=H[j], dni_extra=1.0)
+            err.append(abs(out["ghi"] - y2[i]))
+    print(f"GHI m 圖代回 pvlib：{len(err)} 點，最大誤差 {max(err):.2e}")
 
-    # 交叉檢查：圖1 的 TL=3 線 與 圖2 的 m=3 線 應該是同一條
-    for h in [0, 2000, 4000]:
-        j = int(np.argmin(abs(H - h)))
-        ok1 = np.isfinite(tl[:, j])
-        y_a = np.interp(3.0, tl[ok1, j][::-1], y1[ok1][::-1])
-        ok2 = np.isfinite(m_map[:, j])
-        y_b = np.interp(3.0, m_map[ok2, j][::-1], y2[ok2][::-1])
-        print(f"  h={h:4d} m: TL=3 線 y={y_a:.5f}，m=3 線 y={y_b:.5f}，"
-              f"θz={z1[j]:.2f}°")
+    # DNI：與 DNI 原圖讀到的值對照；並正向代回 Eq. 8
+    y3, tl3 = dni_tl
+    y4, m4 = dni_m
+    print(f"DNI b(0)={b_of_h(0):.3f}, b(4000)={b_of_h(4000):.3f}；"
+          f"m=1 線 @h=0: {_line_y(m4, y4, 0, 1):.3f}；TL=2 線 @h=0: {_line_y(tl3, y3, 0, 2):.3f}")
+    jj = rng.integers(H.size, size=300)
+    ii = rng.integers(y3.size, size=300)
+    ok = np.isfinite(tl3[ii, jj])
+    fwd = b_of_h(H[jj]) * np.exp(-0.09 * M_FIXED * (tl3[ii, jj] - 1))
+    print(f"DNI TL 圖正向代回：最大誤差 {np.max(abs(fwd[ok] - y3[ii][ok])):.2e}")
+
+    # 交叉檢查：同一種輻照，TL=3 線（m=3 圖）與 m=3 線（TL=3 圖）應該是同一條
+    for name, (ya, va), (yb, vb) in [("DNI", (y3, tl3), (y4, m4)),
+                                     ("GHI", (y1, tl), (y2, m_map))]:
+        diffs = [abs(_line_y(va, ya, j, 3.0) - _line_y(vb, yb, j, 3.0))
+                 for j in range(0, H.size, 50)]
+        print(f"{name}: TL=3 線與 m=3 線最大差 {max(diffs):.1e}")
 
 
 if __name__ == "__main__":
-    import os
-    os.makedirs("figures", exist_ok=True)
-    y1, tl, z1 = fig_tl_at_fixed_m()
-    y2, m_map = fig_m_at_fixed_tl()
-    check(y1, tl, z1, y2, m_map)
+    os.makedirs(OUT, exist_ok=True)
+    dni_tl = dni_tl_at_fixed_m()
+    dni_m = dni_m_at_fixed_tl()
+    ghi_tl = ghi_tl_at_fixed_m()
+    ghi_m = ghi_m_at_fixed_tl()
+    check(dni_tl, dni_m, ghi_tl, ghi_m)
