@@ -42,7 +42,8 @@ M_FIXED = 3.0                             # 圖 1 的 airmass_absolute
 TL_FIXED = 3.0                            # 圖 2 的 Linke turbidity
 TL_LEVELS = [2, 3, 4, 5, 6]
 TL_RANGE = (1.0, 8.0)                     # TL<1 比純淨乾燥大氣還清澈（不可能）；pvlib 查表最大 7.65
-M_LEVELS = [1, 2, 3, 4, 5, 6]
+# GHI/I0 約與 cosθz ≈ 1/m 成正比 → m 取 1/m 約等間隔的值，等高線在圖上才會平均分布
+M_LEVELS = [0.7, 0.8, 1, 1.2, 1.5, 2, 3, 5]
 
 FORMULA = (r"$\mathrm{GHI}/I_0 = c_{g1}\,\cos\theta_z\,"
            r"\exp[-c_{g2}\,m\,(f_{h1}+f_{h2}(T_L-1))]$")
@@ -132,10 +133,11 @@ def fig_m_at_fixed_tl():
     cs = ax.contour(hh, yy, m_map, levels=M_LEVELS, colors="k", linewidths=1.2)
     ax.clabel(cs, fmt=lambda v: f"m={v:g}", fontsize=9, inline_spacing=6)
     cb = fig.colorbar(pc, ax=ax, pad=0.02)
-    ticks = [t for t in [0.6, 0.8, 1, 1.5, 2, 3, 4, 6, 8, 10] if t <= norm.vmax]
+    ticks = [t for t in M_LEVELS + [10] if t <= norm.vmax]
     cb.set_ticks(ticks)
     cb.set_ticklabels([f"{t:g}" for t in ticks])
     cb.minorticks_off()
+    cb.add_lines(cs)
     cb.set_label("絕對氣團量 m（airmass_absolute，對數色階）", fontsize=12)
 
     ax.text(0.03, 0.96, "太陽已在天頂仍達不到（無解）",
