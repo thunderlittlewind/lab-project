@@ -93,7 +93,7 @@ def main() -> None:
     print("\n" + "\n".join(lines))
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"backtest_{args.model}_h{h}_{rows['origin_date'].iloc[0]:%Y%m%d}_{rows['target_date'].iloc[-1]:%Y%m%d}"
+    stem = f"backtest_{args.model}_L{args.lookback}_h{h}_{rows['origin_date'].iloc[0]:%Y%m%d}_{rows['target_date'].iloc[-1]:%Y%m%d}"
     rows.to_csv(args.out_dir / f"{stem}.csv", index=False, float_format="%.6f")
     (args.out_dir / f"{stem}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     plot(df, origins, pred, strat, hold, args, args.out_dir / f"{stem}.png")
