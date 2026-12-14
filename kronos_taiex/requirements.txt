@@ -1,0 +1,10 @@
+# 只有 CPU 的電腦建議先裝 CPU 版 PyTorch（檔案小很多）：
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.0
+numpy
+pandas>=2.0
+matplotlib
+huggingface_hub
+safetensors
+einops
+tqdm
