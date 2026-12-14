@@ -7,6 +7,7 @@
 輸出（kronos_taiex/outputs/）：
     forecast_<最後交易日>.csv   每個預測日的平均 K 線、收盤價 10%/50%/90% 分位數、收高於最後收盤的機率
     forecast_<最後交易日>.png   近期 K 線 + 預測 K 線與區間
+    forecast_<最後交易日>.html  互動 K 線圖：滾輪縮放、拖曳左右移動、游標停在 K 線上看數字（用瀏覽器開）
 """
 from __future__ import annotations
 
@@ -73,6 +74,9 @@ def main() -> None:
     stem = f"forecast_{last['date']:%Y%m%d}"
     result.to_csv(args.out_dir / f"{stem}.csv", index=False, float_format="%.4f")
     plot(df, result, paths, args, args.out_dir / f"{stem}.png")
+    outputs = [args.out_dir / f"{stem}.{ext}" for ext in ("csv", "png")]
+    if save_interactive(df, result, paths, args, args.out_dir / f"{stem}.html", z):
+        outputs.append(args.out_dir / f"{stem}.html")
 
     print(f"\n最後交易日 {last['date'].date()} 收盤 {last['close']:,.2f}")
     print("收高機率＝取樣路徑中，當天收盤高於最後收盤的比例")
@@ -80,9 +84,22 @@ def main() -> None:
     for _, r in result.iterrows():
         print(f"{r['date']:%Y-%m-%d}  {r['close']:>12,.2f} {r['close_p10']:>12,.2f} {r['close_p90']:>12,.2f}"
               f"  {r['prob_above_last_close']:>8.0%}")
-    print(f"\n已輸出：{args.out_dir / (stem + '.csv')}\n        {args.out_dir / (stem + '.png')}")
+    print("\n已輸出：" + "\n        ".join(map(str, outputs)))
     print("提醒：這是模型取樣的結果，不是投資建議。加權指數回測中，取樣區間明顯偏窄（過度自信），"
           "收高機率與分位數請打折看；參考價值請用 backtest.py 判斷。")
+
+
+def save_interactive(df: pd.DataFrame, result: pd.DataFrame, paths: np.ndarray, args, path, z: float) -> bool:
+    """輸出互動 K 線圖（需要 plotly）；沒裝 plotly 時只提示，不影響其他輸出。"""
+    try:
+        from interactive import write_forecast_html
+    except ModuleNotFoundError as e:
+        if e.name != "plotly":
+            raise
+        print("提示：pip install plotly 之後，會多輸出一個可以用滑鼠縮放、拖曳的互動 K 線圖（.html）")
+        return False
+    write_forecast_html(df, result, paths, args, path, z)
+    return True
 
 
 def plot(df: pd.DataFrame, result: pd.DataFrame, paths: np.ndarray, args, path) -> None:

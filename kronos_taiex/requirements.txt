@@ -4,6 +4,7 @@ torch>=2.0
 numpy
 pandas>=2.0
 matplotlib
+plotly>=6.0
 huggingface_hub
 safetensors
 einops

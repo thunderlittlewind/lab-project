@@ -7,7 +7,8 @@
 | 檔案 | 用途 |
 |---|---|
 | `taiex_data.py` | 從證交所下載加權指數日 K 與休市日，快取在 `data/` |
-| `forecast.py` | 預測未來 N 個交易日，輸出 CSV 與圖 |
+| `forecast.py` | 預測未來 N 個交易日，輸出 CSV、圖與互動 K 線圖 |
+| `interactive.py` | 互動 K 線圖（HTML）：滑鼠縮放、拖曳、游標看數字 |
 | `backtest.py` | 滾動回測：方向命中率、價格誤差、預測區間涵蓋率、簡單進出策略 |
 | `common.py` | 共用工具：載入模型、取樣、畫 K 線 |
 | `docs/` | README 用的範例圖（2026-12-14 執行） |
@@ -27,7 +28,7 @@ pip install -r kronos_taiex/requirements.txt
 
 - Kronos 原始碼在 `third_party/Kronos`（git submodule，固定在測試過的版本）。如果資料夾是空的，執行 `git submodule update --init`。
 - 第一次執行會從 Hugging Face 下載模型權重，Kronos-small 加上 tokenizer 約 115 MB。
-- 測試環境：Python 3.13、PyTorch 2.15（CPU）、pandas 3.1、numpy 2.5、matplotlib 3.11、huggingface_hub 2.7。
+- 測試環境：Python 3.13、PyTorch 2.15（CPU）、pandas 3.1、numpy 2.5、matplotlib 3.11、plotly 7.2、huggingface_hub 2.7。
 
 ## 資料來源
 
@@ -52,10 +53,29 @@ python kronos_taiex/forecast.py
 
 - `forecast_<最後交易日>.png`：近期 K 線、模型輸入範圍（黃底）、預測 K 線（空心，為 30 條路徑的平均）、收盤價 10%～90% 區間、部分取樣路徑
 - `forecast_<最後交易日>.csv`：每個預測日的平均開高低收量額、收盤價 10%/50%/90% 分位數、收盤高於最後收盤的比例
+- `forecast_<最後交易日>.html`：互動 K 線圖，可以用滑鼠縮放、拖曳，見下方
 
 程式也會印出「最後收盤離輸入窗口平均幾個標準差」，超過 ±2 時會提醒，原因見[回看長度的陷阱](#回看長度的陷阱)。
 
 ![2026-12-14 的預測](docs/forecast_example.png)
+
+### 互動 K 線圖（用滑鼠調整）
+
+`forecast_<最後交易日>.html` 用瀏覽器直接打開即可，不需要伺服器。檔案裡已包含繪圖函式庫 Plotly（約 5 MB），離線也能看。
+
+| 操作 | 效果 |
+|---|---|
+| 滑鼠滾輪 | 以游標位置為中心放大、縮小時間軸 |
+| 按住拖曳 | 左右移動，看更早的 K 線 |
+| 下方滑桿 | 拉動兩端或整段，選要看的期間 |
+| 上方按鈕 | 一鍵看近 1 個月、3 個月、6 個月、1 年或全部（含預測） |
+| 雙擊圖表 | 回到預設範圍（近 `--plot-days` 根加上預測） |
+| 游標停在 K 線上 | 顯示當天開高低收、漲跌幅、均線、成交金額；預測日另有 10%～90% 區間與收高機率 |
+| 點圖例 | 顯示或隱藏均線、取樣路徑、區間等 |
+
+縮放或移動後，價格軸與成交金額軸會依畫面內的 K 線自動調整。圖中另有 20 日與 60 日均線（月線、季線），全部歷史資料（預設 2023-01 起）都在檔案裡。圖表下方可以展開每天的預測數字。
+
+![互動 K 線圖](docs/forecast_interactive.png)
 
 常用參數：
 
@@ -69,6 +89,7 @@ python kronos_taiex/forecast.py
 | `--model` | small | 也可選 `base`（1 億參數，較慢）或 `mini` |
 | `--device` | 自動 | `cuda:0`、`mps` 或 `cpu` |
 | `--csv` | 無 | 改用自己的日 K CSV，見下方 |
+| `--plot-days` | 120 | PNG 與互動圖一開始顯示幾根歷史 K 線 |
 
 ### 為什麼要取多條路徑
 
