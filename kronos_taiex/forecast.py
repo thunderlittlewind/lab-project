@@ -1,6 +1,6 @@
 """用 Kronos 預測台灣加權指數未來 N 個交易日的日 K 線。
 
-    python kronos_taiex/forecast.py                      # Kronos-small，回看 400 天，預測 20 天，30 條路徑
+    python kronos_taiex/forecast.py                      # Kronos-small，回看 30 天，預測 20 天，30 條路徑
     python kronos_taiex/forecast.py --pred-len 10 --samples 50
     python kronos_taiex/forecast.py --csv my_stock.csv   # 改用自己的日 K 資料
 
@@ -19,8 +19,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from common import (FEATURES, MODELS, add_common_args, date_ticks, draw_candles, load_input,  # noqa: E402
-                    load_predictor, make_window, sample_paths, set_seed)
+from common import (FEATURES, MODELS, ZSCORE_WARN, add_common_args, date_ticks, draw_candles,  # noqa: E402
+                    edge_zscore, load_input, load_predictor, make_window, sample_paths, set_seed)
 from taiex_data import next_trading_days  # noqa: E402
 
 
@@ -51,9 +51,14 @@ def main() -> None:
     print(f"輸入：{df['date'].iloc[-args.lookback].date()} ~ {last['date'].date()} 共 {args.lookback} 根日 K")
     print(f"預測：{target_dates[0].date()} ~ {target_dates[-1].date()} 共 {args.pred_len} 個交易日，"
           f"{args.samples} 條取樣路徑")
+    window = make_window(df, len(df) - 1, args.lookback, target_dates)
+    z = edge_zscore(window[0])
+    print(f"最後收盤離輸入窗口平均 {z:+.2f} 個標準差")
+    if abs(z) > ZSCORE_WARN:
+        print(f"注意：超過 ±{ZSCORE_WARN:g} 個標準差。Kronos 這時容易預測價格大幅回到窗口平均，"
+              "回測中這類視窗的誤差明顯較大，可試著縮短 --lookback")
     predictor, _ = load_predictor(args.model, args.device)
     set_seed(args.seed)
-    window = make_window(df, len(df) - 1, args.lookback, target_dates)
     paths = sample_paths(predictor, [window], args.pred_len, args.samples, args.batch_size,
                          T=args.T, top_p=args.top_p)[0]  # (samples, pred_len, 6)
 
@@ -76,7 +81,8 @@ def main() -> None:
         print(f"{r['date']:%Y-%m-%d}  {r['close']:>12,.2f} {r['close_p10']:>12,.2f} {r['close_p90']:>12,.2f}"
               f"  {r['prob_above_last_close']:>8.0%}")
     print(f"\n已輸出：{args.out_dir / (stem + '.csv')}\n        {args.out_dir / (stem + '.png')}")
-    print("提醒：這是模型取樣的結果，不是投資建議；請搭配 backtest.py 的回測結果判斷參考價值。")
+    print("提醒：這是模型取樣的結果，不是投資建議。加權指數回測中，取樣區間明顯偏窄（過度自信），"
+          "收高機率與分位數請打折看；參考價值請用 backtest.py 判斷。")
 
 
 def plot(df: pd.DataFrame, result: pd.DataFrame, paths: np.ndarray, args, path) -> None:
@@ -96,6 +102,8 @@ def plot(df: pd.DataFrame, result: pd.DataFrame, paths: np.ndarray, args, path) 
     ax.plot(xf, result["close_p50"], color="tab:blue", lw=1.2, ls="--", label="Median sampled close")
     draw_candles(ax, xf, result["open"], result["high"], result["low"], result["close"], hollow=True)
     ax.axvline(n_hist - 0.5, color="black", ls=":", lw=1)
+    ax.axvspan(max(n_hist - args.lookback, 0) - 0.5, n_hist - 0.5, color="gold", alpha=0.12,
+               label=f"Model input ({args.lookback} bars)")
     ax.plot([], [], color="gray", lw=0.6, label="Individual sample paths")
     ax.legend(loc="upper left", fontsize=8)
     ax.set_ylabel("TAIEX" if args.csv is None else "Price")

@@ -1,6 +1,7 @@
 """滾動回測：在過去每個時間點只用當時以前的資料預測，再和實際走勢比較。
 
     python kronos_taiex/backtest.py                       # 2025-07-01 起，每 5 個交易日預測一次未來 5 天
+    python kronos_taiex/backtest.py --lookback 120        # 比較不同回看長度
     python kronos_taiex/backtest.py --horizon 10 --samples 20
     python kronos_taiex/backtest.py --start 2026-01-01 --allow-short
 
@@ -10,6 +11,8 @@
 評估方式（每個視窗用前 lookback 根 K 線預測未來 horizon 天，視窗不重疊）：
 - 方向命中率：預測的 horizon 天報酬（取樣路徑平均）正負號是否正確，對照「永遠猜漲」
 - 價格誤差：第 1～horizon 天收盤的平均絕對百分比誤差，對照「維持最後收盤價」的天真預測
+- 預測區間：實際收盤落在取樣路徑 10%～90% 區間內的比例，和模型校準良好時的期望值比較
+- 偏離度：最後收盤離輸入窗口平均幾個標準差；太極端時 Kronos 容易預測大幅回到窗口平均
 - 簡單策略：預測會漲就持有指數、否則空手（--allow-short 改為做空），扣交易成本後和買進持有比較
 """
 from __future__ import annotations
@@ -24,7 +27,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
-from common import MODELS, add_common_args, load_input, load_predictor, make_window, sample_paths, set_seed  # noqa: E402
+from common import (MODELS, ZSCORE_WARN, add_common_args, edge_zscore, load_input, load_predictor,  # noqa: E402
+                    make_window, sample_paths, set_seed)
 
 TRADING_DAYS_PER_YEAR = 245  # 台股一年約 245 個交易日
 
@@ -73,6 +77,8 @@ def main() -> None:
     pred_ret = pred[:, -1] / c0 - 1
     real_ret = actual[:, -1] / c0 - 1
     prob_up = (paths[:, :, -1, 3] > c0[:, None]).mean(axis=1)
+    q10, q90 = np.quantile(paths[:, :, -1, 3], [0.1, 0.9], axis=1)  # horizon 天後收盤的 10%/90% 分位數
+    zs = np.array([edge_zscore(w[0]) for w in windows])
 
     cost = args.cost_bps / 1e4
     pos = np.where(pred_ret > 0, 1.0, -1.0 if args.allow_short else 0.0)
@@ -84,12 +90,13 @@ def main() -> None:
     rows = pd.DataFrame({
         "origin_date": dates.iloc[origins].dt.date.to_numpy(),
         "target_date": dates.iloc[[o + h for o in origins]].dt.date.to_numpy(),
-        "last_close": c0, "pred_close": pred[:, -1], "actual_close": actual[:, -1],
+        "window_z": zs, "last_close": c0, "pred_close": pred[:, -1],
+        "pred_close_p10": q10, "pred_close_p90": q90, "actual_close": actual[:, -1],
         "pred_return": pred_ret, "actual_return": real_ret, "prob_up": prob_up,
         "position": pos, "strategy_return": strat,
     })
 
-    lines = summarize(args, h, c0, actual, pred, pred_ret, real_ret, pos, trades, strat, hold)
+    lines = summarize(args, h, c0, actual, pred, pred_ret, real_ret, q10, q90, zs, pos, trades, strat, hold)
     print("\n" + "\n".join(lines))
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -115,7 +122,7 @@ def perf(returns: np.ndarray, periods_per_year: float) -> dict:
     }
 
 
-def summarize(args, h, c0, actual, pred, pred_ret, real_ret, pos, trades, strat, hold) -> list[str]:
+def summarize(args, h, c0, actual, pred, pred_ret, real_ret, q10, q90, zs, pos, trades, strat, hold) -> list[str]:
     n = len(c0)
     hit = np.mean(np.sign(pred_ret) == np.sign(real_ret))
     up_rate = np.mean(real_ret > 0)
@@ -137,6 +144,26 @@ def summarize(args, h, c0, actual, pred, pred_ret, real_ret, pos, trades, strat,
         k = np.mean(np.abs(pred[:, d] / actual[:, d] - 1))
         naive = np.mean(np.abs(c0 / actual[:, d] - 1))
         out.append(f"       第 {d + 1} 天：Kronos {k:.2%}，維持最後收盤 {naive:.2%}")
+    ape = np.abs(pred[:, -1] / actual[:, -1] - 1)
+    diff = ape - np.abs(c0 / actual[:, -1] - 1)
+    t = diff.mean() / (diff.std(ddof=1) / math.sqrt(n)) if n > 1 and diff.std(ddof=1) > 0 else float("nan")
+    out.append(f"       第 {h} 天 Kronos 減天真預測的誤差：{diff.mean():+.2%}，配對 t 值 {t:+.2f}"
+               "（|t| < 2 大致表示差異不顯著）")
+
+    inside = (actual[:, -1] >= q10) & (actual[:, -1] <= q90)
+    # 用 S 條路徑的樣本分位數（線性內插）當區間時，即使模型校準良好，期望涵蓋率也只有 0.8(S-1)/(S+1)
+    expected = 0.8 * (args.samples - 1) / (args.samples + 1)
+    out += [
+        "",
+        f"[區間] {h} 天後收盤落在取樣路徑 10%～90% 區間的比例：{inside.mean():.0%}，區間平均寬度 {np.mean((q90 - q10) / c0):.1%}",
+        f"       模型校準良好時約為 {expected:.0%}（{args.samples} 條路徑；路徑無限多時為 80%），明顯偏低表示區間太窄",
+    ]
+    extreme = np.abs(zs) > ZSCORE_WARN
+    line = (f"[偏離度] 最後收盤離窗口平均超過 ±{ZSCORE_WARN:g} 個標準差的視窗：{extreme.mean():.0%}（{extreme.sum()} 個）；"
+            f"偏離度與預測報酬的相關係數 {np.corrcoef(zs, pred_ret)[0, 1]:+.2f}")
+    out += ["", line]
+    if 0 < extreme.sum() < n:
+        out.append(f"       這些視窗的第 {h} 天誤差 {ape[extreme].mean():.2%}，其餘視窗 {ape[~extreme].mean():.2%}")
 
     s, b = perf(strat, ppy), perf(hold, ppy)
     rule = "預測漲就做多、跌就做空" if args.allow_short else "預測漲就持有、否則空手"

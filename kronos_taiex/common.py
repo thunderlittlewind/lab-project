@@ -41,7 +41,9 @@ MODELS = {
 
 def add_common_args(ap) -> None:
     ap.add_argument("--model", choices=MODELS, default="small", help="Kronos 模型大小（預設 small）")
-    ap.add_argument("--lookback", type=int, default=400, help="每次預測輸入的歷史 K 線根數（small/base 最多 512）")
+    ap.add_argument("--lookback", type=int, default=30,
+                    help="每次預測輸入的歷史 K 線根數（預設 30；small/base 最多 512）。"
+                         "趨勢強時太長的窗口會讓預測大幅回歸窗口平均，見 README")
     ap.add_argument("--samples", type=int, help="每次預測的取樣路徑數")
     ap.add_argument("--batch-size", type=int, default=16, help="一次送進模型的路徑數，記憶體不足時調小")
     ap.add_argument("--T", type=float, default=1.0, help="取樣溫度，越小越保守")
@@ -130,6 +132,19 @@ def sample_paths(predictor, windows, pred_len: int, samples: int, batch_size: in
     out[..., 2] = np.minimum.reduce([out[..., 2], o, c])
     out[..., 4:] = np.clip(out[..., 4:], 0, None)
     return out
+
+
+ZSCORE_WARN = 2.0
+
+
+def edge_zscore(x_df: pd.DataFrame) -> float:
+    """最後一根收盤離輸入窗口平均幾個標準差。
+
+    Kronos 會用輸入窗口的平均與標準差把資料標準化。在加權指數上觀察到：這個值越極端，
+    模型越傾向預測價格大幅回到窗口平均，誤差也越大（README 有回測數字）。
+    """
+    c = x_df["close"].to_numpy(dtype=float)
+    return float((c[-1] - c.mean()) / (c.std() + 1e-9))
 
 
 def make_window(df: pd.DataFrame, end: int, lookback: int, target_dates) -> tuple:
