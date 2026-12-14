@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Kronos 範例：下載的資料快取與每次執行的輸出
+kronos_taiex/data/
+kronos_taiex/outputs/
